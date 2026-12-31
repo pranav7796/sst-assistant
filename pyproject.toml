@@ -1,0 +1,31 @@
+[project]
+name = "sst-assistant"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "fastapi>=0.170.6",
+    "google-auth[requests]>=2.63.7",
+    "psycopg[binary]>=3.3.11",
+    "sentence-transformers>=6.3.0",
+    "torch>=2.16.0",
+    "uvicorn>=0.58.0",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+]
+retrieval = [
+    "boto3>=1.45.11",
+    "kazoo>=2.11.0",
+    "redis>=8.2.1",
+]

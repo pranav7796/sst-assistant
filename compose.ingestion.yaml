@@ -1,0 +1,9 @@
+services:
+  aws-local:
+    image: motoserver/moto:5.1.5
+    ports: ["127.0.0.1:5001:5000"]
+  coordinator:
+    image: zookeeper:3.9.3
+    ports: ["127.0.0.1:2181:2181"]
+    environment:
+      JVMFLAGS: "-Xmx192m"
