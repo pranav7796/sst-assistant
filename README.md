@@ -135,6 +135,13 @@ This local pilot uses single instances, local trusted ports and a reviewed handb
 
 ## Run
 
+On a fresh checkout, create the private enrollment file and prepare the handbook before trying sign-in and page citations. The application starts with an empty allowlist. Access requires a current approved entry. See [student enrollment](#enrolling-a-student) and [the PDF import](#sst-policies-2024-and-the-academic-planner).
+
+```sh
+mkdir -p data
+test -e data/enrollment.json || (umask 077; echo '{}' > data/enrollment.json)
+```
+
 Use Docker Compose, uv, Node.js 22+ and Python 3.13. See [.env.example](.env.example) for configuration. On first setup only, create the database password if missing.
 
 ```sh
@@ -229,6 +236,18 @@ The chat first checks reviewed summaries for frequent questions, then keyword-ra
 The planner uses manual input and React state only. It weights official subject ratings by course credits. Scores help prioritize practice and never determine a grade band. Attendance recovery assumes equal-weight sessions and a 75% target. Changing courses or faculty rules may change the result. Run `node --test web/plan.test.mjs` for the arithmetic checks.
 
 ## Vercel pilot
+
+The Next.js app lives under `web/` and the FastAPI modules live at the root. The build script assembles both in `.pilot`. A GitHub checkout intentionally excludes the policy corpus. Prepare the authorized index first. The student roster is configured separately. Deploy from the staged directory so the raw handbook, private roster, local database settings and model cache stay on your machine.
+
+```sh
+python stage_vercel.py
+cd .pilot
+npx vercel login
+npx vercel deploy --prod
+```
+
+Use the production HTTPS URL as an authorized JavaScript origin in the Google OAuth client. Configure sensitive variables for the production environment using the provider dashboard, then redeploy. Verify anonymous access returns a redirect to `/signin` and a protected API returns HTTP 401. Verify a real enrolled student can sign in, read a cited page and sign out. Check an unlisted account separately.
+
 
 Run `python stage_vercel.py` after preparing the handbook and before each deployment. Deploy only the generated `.pilot` directory. It combines Next.js with a Python function and excludes the local roster, raw document, PostgreSQL credentials, and model weights. Do not add secrets or private records to this folder.
 

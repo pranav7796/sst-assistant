@@ -7,7 +7,7 @@ import tomllib
 root = Path(__file__).resolve().parent
 out = root / ".pilot"
 out.mkdir(exist_ok=True)
-(out/".vercelignore").write_text("**/__pycache__/**\n*.pyc\n.env*\ndata/enrollment.json\n")
+(out/".vercelignore").write_text("**/__pycache__/**\n*.pyc\n.env*\n**/.env*\ndata/enrollment.json\nnode_modules/\n.next/\n")
 for filename in ("hybrid.py","streaming.py","assistant_ai.py","database.py","deadlines.py","identity.py","handbook.py","answers.py","app.py","web/google.json","data/handbook.json"):
     (out/filename).parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(root/filename, out/filename)
