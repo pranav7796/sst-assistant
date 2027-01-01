@@ -14,6 +14,8 @@ from database import connect
 
 BUCKET = "sst-handbook"
 QUEUE = "sst-imports"
+DEAD_LETTER = QUEUE + "-dlq"
+MAX_RECEIVES = 3
 LEASE = 600
 
 
@@ -38,7 +40,7 @@ def submit(pdf, queue, historical):
         job = db.execute("INSERT INTO sst_imports(digest) VALUES (%s) RETURNING sequence",
                          (digest,)).fetchone()["sequence"]
     if not historical:
-        queue.send_message(QueueUrl=url(),MessageBody=str(job))
+        queue.send_message(QueueUrl=queue_url(queue),MessageBody=str(job))
     print(f"Registered job {job} for {key(digest)}")
 
 
@@ -64,12 +66,18 @@ def process(job):
         hybrid.publish(pages,model(),job=job,db=db)
 
 
-def url():
-    return client("sqs").create_queue(QueueName=QUEUE)["QueueUrl"]
+def queue_url(queue):
+    """Configure broker-side retries on both new and existing local queues."""
+    dead = queue.create_queue(QueueName=DEAD_LETTER)["QueueUrl"]
+    arn = queue.get_queue_attributes(QueueUrl=dead, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    endpoint = queue.create_queue(QueueName=QUEUE)["QueueUrl"]
+    policy = {"deadLetterTargetArn": arn, "maxReceiveCount": str(MAX_RECEIVES)}
+    queue.set_queue_attributes(QueueUrl=endpoint, Attributes={"RedrivePolicy": json.dumps(policy)})
+    return endpoint
 
 
 def consume(queue):
-    endpoint = url()
+    endpoint = queue_url(queue)
     for message in queue.receive_message(QueueUrl=endpoint,WaitTimeSeconds=5,
                                          VisibilityTimeout=LEASE).get("Messages",[]):
         process(int(message["Body"]))

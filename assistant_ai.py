@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 import deadlines
 import handbook
+from answers import insufficient
 from identity import HOSTED, require_student
 
 router = APIRouter(dependencies=[Depends(require_student)])
@@ -52,17 +53,23 @@ def generate(instruction, data):
 MODEL_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError)
 
 
-class Grounded(BaseModel):
+class Grounded(BaseModel, strict=True, extra="forbid"):
     answer: str = Field(max_length=2200)
     pages: list[int] = Field(max_length=4)
 
 
 def explain(question, result):
-    evidence = {int(s["citation"].split("/")[-1]):s for s in result["sources"]}
-    # A valid quote can still be paraphrased backwards (e.g. scholarship revocation).
-    if not result["answer"].startswith("Handbook excerpt") or re.search(
-            r"scholarship|eligib|minimum|threshold|penalt|deadline|cgr|attendance|\d+%",question,re.I):
+    if not result["answer"].startswith("Handbook excerpt"):
         return result
+    return explain_candidates(question, result["sources"], result)
+
+
+def explain_candidates(question, sources, fallback):
+    # A valid quote can still be paraphrased backwards (e.g. scholarship revocation).
+    if re.search(r"scholarship|eligib|minimum|threshold|penalt|deadline|cgr|attendance|\d+%",
+                 question, re.I):
+        return fallback
+    evidence = {int(s["citation"].split("/")[-1]): s for s in sources}
     pages = {n:handbook.pages()[n]["text"][:5200] for n in evidence}
     try:
         response = Grounded.model_validate(generate(
@@ -73,7 +80,7 @@ def explain(question, result):
             'Return empty pages if the evidence is insufficient.',
             {"question":question,"evidence":pages}))
         if not response.pages:
-            return {"status":"insufficient_evidence","answer":"I couldn’t verify this in the handbook.","sources":[]}
+            return insufficient()
         sources = [evidence[n] for n in dict.fromkeys(response.pages)]
         raw = " ".join(pages[n] for n in response.pages)
         numbers = lambda s: set(re.findall(r"\d+(?:\.\d+)?", s))
@@ -82,7 +89,9 @@ def explain(question, result):
             raise ValueError("Unsupported output")
         return dict(status="answered", answer=response.answer, sources=sources, generated=True)
     except MODEL_ERRORS:
-        return dict(result, fallback=True)
+        if fallback["status"] == "answered":
+            return dict(fallback, fallback=True)
+        return fallback
 
 
 class Conversation(BaseModel):
@@ -92,7 +101,7 @@ class Conversation(BaseModel):
     completed: list[int] = Field(default_factory=list,max_length=200)
 
 
-class Advice(BaseModel):
+class Advice(BaseModel, strict=True, extra="forbid"):
     reply: str = Field(min_length=1,max_length=1800)
     focus: str = Field(default="",max_length=250)
     minutes: list[int] = Field(default_factory=list,max_length=7)

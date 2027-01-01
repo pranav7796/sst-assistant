@@ -4,11 +4,28 @@ Use this guide in a mock interview. Give your own answer before reading the righ
 
 [Architecture](README.md#system-design) · [Retrieval benchmark](evaluate_hybrid.py) · [Hands-on exercises](#hands-on-exercises)
 
+## Five-minute demo
+
+From the project root with dependencies installed, run
+
+```sh
+.venv/bin/python -m unittest -v test_retrieval.HybridAnswerTests test_retrieval.HybridTests.test_concurrent_misses_share_only_inflight_ranking test_retrieval.HybridTests.test_cache_scope_and_fallback
+```
+
+1. **Show the failure first.** Open [the deadline test](test_retrieval.py). A student asks for a scholarship deadline. The search stub returns a paragraph about grades. Previously the streaming Claude path could present that paragraph as the answer. Trace [answer_events](app.py) and [explain_candidates](assistant_ai.py). Both transports now abstain in this case. Show how a valid page number still cannot prove a claim.
+2. **Explain the concurrency test.** The first keyword lookup waits until a second caller joins. With Redis disabled, both callers receive the same IDs after one keyword call and one vector call. A later call runs a fresh search. Point to the lock in [hybrid.py](hybrid.py) and explain why it is released before network I/O.
+3. **Break a dependency.** The fallback test simulates one branch failing, then both, then recovery. The warnings are expected. A partial ranking can serve the current callers but stays out of Redis.
+4. **Separate evidence from estimates.** These tests use mocks. The nine-question benchmark measures page ranking. For a hypothetical ten million documents with eight chunks each, 384 float32 values per chunk require 122.88 GB for raw vectors alone. Using 1,536 dimensions raises that to 491.52 GB before graph indexes, metadata and replicas. The pilot uses 384 dimensions.
+
+For a live comparison, use the [expanded evaluation](README.md#expanded-evaluation). In the 40-question run, fusion placed seven more expected pages first than BM25. Three expected pages still fell outside the first three results. Use the committee membership example to explain why you would inspect missed candidates before adding a reranker. Run `.venv/bin/python evaluate_hybrid.py --suite abstention` with the private handbook to demonstrate the separate missing-answer check.
+
+The demo covers schema validation and deterministic routing. The application selects retrieval and planning operations in Python. It does not implement an autonomous tool-calling loop or semantic answer cache. Exact keys keep similar questions about different conditions separate.
+
 ## A two-minute walkthrough
 
 > Students need fast access to official rules. A question about retaining a scholarship can match a paragraph about winning a new award. I built a policy assistant that shows its sources and uses reviewed language for rules that are easy to reverse. I separated sign-in from enrollment because an institutional account can outlive a student's enrollment.
 >
-> I started with exact vector search, then built a local comparison using Elasticsearch and Qdrant. I ran both retrieval branches concurrently and combined their ranks. On nine hand-labelled questions the expected page came first five times with lexical search, seven with vector search and nine with fusion. I'd expand the evaluation with negative examples and questions written by students before generalizing.
+> I started with exact vector search, then built a local comparison using Elasticsearch and Qdrant. I ran both retrieval branches concurrently and combined their ranks. On 40 hand-labelled questions the expected page came first 29 times with lexical search, 28 with vector search and 36 with fusion. I'd expand the evaluation with negative examples and questions written by students before generalizing.
 >
 > I measured retrieval and generation separately. Repeat lookups took about 38 ms on average. The local model took about 41 seconds to return the first cited excerpt on one request. That result tells me to profile the model path before spending more time on the cache.
 
@@ -67,7 +84,7 @@ Read [workers.py](workers.py), [prepare_policy.py](prepare_policy.py) and [hybri
 | 33 | What if processing exceeds the queue lease? | The message can be delivered again. The job row lock blocks conflicting work. A long-running deployment should renew visibility and bound attempts. |
 | 34 | What happens after ZooKeeper session loss? | The job lock may be released. SQL serializes the same job. Fencing tokens would be needed if workers could issue conflicting writes to the same live object. |
 | 35 | Why hold a database transaction during encoding? | It simplifies duplicate exclusion for a small pilot. Long transactions tie up a connection and delay cleanup. At scale, use short leases and verify ownership when publishing. |
-| 36 | How do you handle a poison message? | Current consumer failures leave a message available for retry. A production consumer needs a retry cap, a dead-letter queue, an alert and a controlled replay procedure. |
+| 36 | How do you handle a poison message? | The local SQS policy moves the message to a dead-letter queue after three failed receives and another poll. The SQL job remains pending. Backfill can retry it, so investigate the cause before running recovery. |
 | 37 | Can you import every PDF automatically? | The worker targets one reviewed export. Multi-document support would need per-document revision pointers, reliable headings, source-specific access and edition-aware citations. |
 | 38 | What does the queue experiment establish? | Both local import paths published and a duplicate job preserved the revision. Moto exercises the API locally. AWS IAM, network policies and live service behavior still require separate checks. |
 
@@ -128,7 +145,7 @@ Read [hybrid.py](hybrid.py) and [test_retrieval.py](test_retrieval.py).
 | 77 | Can a cache hit bypass PostgreSQL? | It still reads the release pointer and loads authorized chunks. If SQL is down, fail closed. |
 | 78 | How do you prevent cache poisoning after a branch timeout? | The service skips writes when only one branch completed. It also checks the result type and reloads ID content through constrained SQL. |
 | 79 | Is a miss cached? | Two completed branches can return an empty list. Redis stores it as JSON. New corpus versions change the key. |
-| 80 | What happens if 100 students ask the same question at once? | They can all miss before the first write. A per-key single-flight mechanism, request limits and randomized expiry would reduce bursts. These are future improvements. |
+| 80 | What happens if 100 students ask the same question at once? | Overlapping lookups for the same key share a future within one process. SQL hydration and model calls remain per request. Other processes can still miss independently. |
 | 81 | What is the difference between TTL and LRU? | TTL limits entry lifetime. The eviction policy frees memory when capacity is reached. A key may disappear before its TTL. |
 | 82 | Why hash questions? | Fixed-length keys avoid placing raw text in key listings. Someone can still hash common questions and compare them. |
 | 83 | How would you estimate hit rate? | Count reads, hits, misses, errors and bypasses per profile. Use hits divided by completed lookups. Keep raw questions and student identities out of metric labels. |
@@ -205,7 +222,7 @@ Read [app.py](app.py), [answers.py](answers.py), [streaming.py](streaming.py), [
 | 132 | Which service failures should fail closed? | Identity, enrollment and authoritative content access. A failed cache can be skipped. A failed ranking branch can degrade to the survivor. |
 | 133 | What is your disaster recovery plan? | Preserve authorized original objects, page maps, SQL backups, encoder version and infrastructure definitions. Restore a test environment, rebuild projections and verify labels and roles before switching traffic. |
 | 134 | How would you support several colleges? | Introduce an explicit tenant key chosen server-side. Include it in job ownership, SQL constraints, projection filters, citations, cache identity, calendar access and evaluations. |
-| 135 | How do you prevent a stampede when a policy changes? | Use per-key request coalescing, bounded executor queues, jittered expiry and selected prewarming. The current implementation can run several identical cold misses. |
+| 135 | How do you prevent a stampede when a policy changes? | The process coalesces simultaneous lookups by key and removes the future on success or failure. Multiple replicas can still duplicate work. Measure that cost before adding distributed coordination. |
 | 136 | How do you control public API costs? | Set limits per verified user, batch and provider budget. Track token counts without retaining questions. Reject excess requests before inference. |
 | 137 | What would you do about source staleness? | Track the handbook edition, academic term and publication date. Add a source-owner review for conflicting deadlines. Require a fresh evaluation before switching editions. |
 | 138 | What is your strongest example of a design trade-off? | RRF improved first-page accuracy on the small local set while adding two projections, optional dependencies and rollout complexity. The hosted handbook path remains simpler to operate. |

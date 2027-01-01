@@ -66,3 +66,8 @@ class CoachTests(unittest.TestCase):
             result={"answer":"Reviewed threshold","sources":[{"citation":"/policy/12"}]}
             self.assertEqual(ai.explain("How do I retain a scholarship?",result),result)
             generate.assert_not_called()
+
+    def test_reject_coerced_availability(self):
+        for value in (True, "60", 1.5):
+            with self.assertRaises(ValueError):
+                ai.Advice.model_validate({"reply": "Study", "minutes": [value] * 7})

@@ -4,11 +4,13 @@ import json
 import logging
 import os
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import date
 from functools import cache
 from pathlib import Path
+from threading import Lock
+from time import perf_counter
 
 import requests
 
@@ -21,9 +23,12 @@ import handbook
 from database import connect
 
 LOG = logging.getLogger(__name__)
+METRICS = logging.getLogger("uvicorn.error.sst")
 ES = "http://127.0.0.1:9200/sst-passages-v1"
 QD = "http://127.0.0.1:6333/collections/sst-passages-v1"
 POOL = ThreadPoolExecutor(max_workers=8)
+_pending = {}
+_pending_lock = Lock()
 SCHEMA = Path(__file__).with_name("retrieval.sql")
 VERSION = "v1-minilm-l6-384"
 
@@ -156,23 +161,55 @@ def redis_client():
 def ranked_ids(question, filters, encoder, threshold):
     key = "sst:" + hashlib.sha256(json.dumps([VERSION, filters, threshold, question],
                                              sort_keys=True).encode()).hexdigest()
+    # Share only the ranking. Every caller still hydrates under its own SQL checks.
+    with _pending_lock:
+        flight = _pending.get(key)
+        leader = flight is None
+        if leader:
+            flight = _pending[key] = Future()
+    if not leader:
+        METRICS.info("retrieval cache=joined")
+        return flight.result()
+    try:
+        ids = _load_ranking(key, question, filters, encoder, threshold)
+        flight.set_result(ids)
+        return ids
+    except BaseException as error:
+        flight.set_exception(error)
+        raise
+    finally:
+        with _pending_lock:
+            del _pending[key]
+
+
+def _timed_search(branch, search_fn, *args):
+    start = perf_counter()
+    try:
+        return search_fn(*args)
+    finally:
+        METRICS.info("retrieval branch=%s elapsed_ms=%.1f", branch, 1000 * (perf_counter() - start))
+
+
+def _load_ranking(key, question, filters, encoder, threshold):
     if RedisError is not None:
         try:
             hit = redis_client().get(key)
             if hit:
                 decoded = json.loads(hit)
                 if isinstance(decoded,list) and all(isinstance(item,str) for item in decoded):
+                    METRICS.info("retrieval cache=hit candidates=%d", len(decoded))
                     return decoded
         except (RedisError,ValueError):
             LOG.warning("Cache read failed")
-    futures = [POOL.submit(lexical, question, filters),
-               POOL.submit(semantic, question, filters, encoder, threshold)]
+    METRICS.info("retrieval cache=%s", "miss" if RedisError is not None else "disabled")
+    futures = [POOL.submit(_timed_search, "BM25", lexical, question, filters),
+               POOL.submit(_timed_search, "vector", semantic, question, filters, encoder, threshold)]
     rankings = []
-    for future in futures:
+    for branch, future in zip(("BM25", "vector"), futures, strict=True):
         try:
             rankings.append(future.result())
         except (requests.RequestException, RuntimeError, KeyError, ValueError, OSError) as error:
-            LOG.warning("Retrieval branch failed: %s",type(error).__name__)
+            LOG.warning("%s retrieval failed: %s", branch, type(error).__name__)
     if not rankings:
         raise RuntimeError("Both retrieval services failed")
     ids = fuse(rankings)

@@ -55,8 +55,17 @@ def lookup(question, limit=3):
     return [(n, text) for _, n, text in sorted(ranked, reverse=True)[:limit]]
 
 
+# The handbook contains procedures. It cannot look up individual records.
+PERSONAL_RECORD = re.compile(
+    r"\b(?:what(?:'s| is| was)|show me|tell me|check|find) my "
+    r"(?:(?:current|personal|actual|latest|hostel) )*(?:room number|cgr|grades?|attendance percentage)\b"
+    r"|\b(?:status of my|track my|has my|was my|did my|is my)\b.{0,80}"
+    r"\b(?:request|application|approved|accepted|rejected|processed|pending|ready)\b"
+    r"|\bhow many credits (?:have i|did i) (?:earn|earned|complete|completed)\b", re.I)
+
+
 def answer(question):
-    if not INDEX.exists():
+    if not INDEX.exists() or PERSONAL_RECORD.search(question):
         return None
     keys = terms(question)
     def result(text, *numbers):

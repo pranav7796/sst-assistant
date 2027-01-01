@@ -4,6 +4,11 @@ import re
 from urllib.request import Request, urlopen
 
 
+def insufficient():
+    return {"status": "insufficient_evidence", "sources": [],
+            "answer": "I couldn't find an answer in the indexed SST documents."}
+
+
 def choose(question, lines):
     payload = {
         "model": "gemma3:4b",

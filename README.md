@@ -4,6 +4,10 @@ SST Assistant helps enrolled students find the policy behind an answer and plan 
 
 [Architecture](#system-design) · [Redis](#redis-cache) · [Evaluation](#evaluation) · [Run locally](#run) · [Interview questions and answers](INTERVIEW.md) · [Vercel pilot](#vercel-pilot)
 
+## Quick interview demo
+
+Run the [failure and concurrency demo](INTERVIEW.md#five-minute-demo) with local Python dependencies. It uses synthetic passages and simulated providers. The [live benchmark](#verification) requires the indexed hybrid stack.
+
 ## System design
 
 | Runtime | How it finds evidence | Where it runs |
@@ -82,6 +86,7 @@ flowchart TD
 | --- | --- | --- |
 | Cache key | SHA-256 of retrieval version, active revision, audience, similarity cutoff and trimmed question | Changes to scope or release produce separate entries. Bump the version when changing ranking or embeddings. |
 | Value | JSON list of IDs, including an empty list after two successful searches | Text, model responses, planner messages and enrollment details stay out of this cache. Query hashes can still be guessed. |
+| Concurrent requests | Within one API process, overlapping calls with the same key share one ranking operation. | Each caller still loads authorized text separately. Other processes can miss concurrently. |
 | Expiry | Redis SETEX with 300 seconds | Publishing a revision immediately switches keys. Old entries expire naturally. |
 | Failure | Timeouts bypass Redis. A surviving search branch can answer. Degraded results skip cache writes. | Both branches failing on a miss returns an unavailable response. PostgreSQL still gates cache hits. |
 | Capacity | 64 MB, allkeys-lru, loopback port 6381, persistence disabled | Eviction increases retrieval work. The projections and source database can repopulate the cache. |
@@ -117,7 +122,7 @@ The coach turns a student's estimates into seven time budgets. Python allocates 
 
 ### Evaluation
 
-The active handbook contains 434 chunks. [evaluate_hybrid.py](evaluate_hybrid.py) compares three rankings on nine hand-labelled questions before generation.
+A previous local run indexed 434 handbook chunks. [evaluate_hybrid.py](evaluate_hybrid.py) compares three rankings on nine hand-labelled questions before generation.
 
 | Method | Top 1 | Hits in top 3 | MRR@3 |
 | --- | ---: | ---: | ---: |
@@ -128,6 +133,20 @@ The active handbook contains 434 chunks. [evaluate_hybrid.py](evaluate_hybrid.py
 For class leave, BM25 put page 44 first. Semantic retrieval and RRF put page 26 first. For the internship exemption form, both branches put page 43 second and RRF moved it to first. A live Redis fixture had a TTL of 300 seconds and returned its IDs even when both branches were disabled.
 
 Mean repeated retrieval time was **37.6 ms** including PostgreSQL in one local run. A separate loopback Ollama request sent progress at 0.01 s, first cited evidence at 41.09 s and completion at 42.21 s. These timings measure different operations. A small page-ranking benchmark leaves answer quality, abstention and latency under concurrent load open.
+
+### Expanded evaluation
+
+The extended suite includes the original nine questions and 31 additional prompts labelled against the reviewed handbook. Each hit means the passage belongs to an expected page. Multiple passages can come from one page.
+
+| Method | Top 1 | Hits in top 3 | MRR@3 |
+| --- | ---: | ---: | ---: |
+| BM25 | 29/40 | 36/40 | 0.808 |
+| MiniLM | 28/40 | 37/40 | 0.808 |
+| RRF | 36/40 | 37/40 | 0.912 |
+
+One local run averaged **40.7 ms** for the repeat lookup including SQL. Fusion improved first place while matching vector search at three. For example, the committee membership question expected page 118 but retrieved 119, 120 and 120. Review the candidate set before deciding whether a reranker would help. These are development examples, with no independent test set or generation score.
+
+A separate check of ten unanswerable handbook questions initially found three false answers. A personal-record check raised abstentions from 7/10 to 10/10 on those examples. The English patterns can miss paraphrases or reject genuine policy questions. The check runs before provider selection in chat. It does not measure live model behavior.
 
 ### Operating limits
 
@@ -287,19 +306,27 @@ The consumer polls once. Repeat the consume command to process another message. 
 1. Hash the PDF bytes using SHA-256. Split the first four hex digits into two prefix directories. Only the code in workers.py writes raw objects. Both AWS clients point to Moto on loopback.
 2. Register a pending job before queue delivery. A failed queue send is recoverable via backfill. Workers lock the job in PostgreSQL and verify the digest. The reviewed page map and citation text must match. Different editions require a separate review. Treat the PDF as an authorized administrative import.
 3. Bound each passage by the MiniLM context, with up to 15 words of overlap. Store the section, page, official links, student audience and revision in PostgreSQL. Write Elasticsearch and Qdrant projections in batches of 64. Switch the active pointer in the same SQL transaction as the job status only after both writes succeed. Replay of a completed queue delivery exits before encoding. The visibility timeout is ten minutes. The database lock serializes duplicate deliveries.
-4. A failed job can leave unreachable index entries. Previous revisions occupy space until an operator retires them. Inspect the active pointer and running jobs before cleanup. The lab has no automatic garbage collection, dead-letter queue or managed AWS setup.
+4. A failed job can leave unreachable index entries. Previous revisions occupy space until an operator retires them. Inspect the active pointer and running jobs before cleanup. The local SQS redrive policy sends messages to `sst-imports-dlq` after three unsuccessful receives on subsequent polling. Each consume command polls once. Inspect the job ID and fix the cause before retrying. Queue redrive leaves the SQL job pending, so manually running backfill can retry it independently. Moto loses queue contents on restart. The lab has no automatic garbage collection or managed AWS setup.
 5. Verified enrollment gates all three read endpoints. Only the student handbook is published. The service chooses the audience. Revision and audience restrict both searches and PostgreSQL hydration. Redis holds ranked IDs for five minutes keyed by query hash, revision, audience, encoder version and threshold. A cache miss starts both searches concurrently. A single failed search branch degrades to the surviving one without caching. Two failed branches return an unavailable response on a cache miss.
 6. Reciprocal rank fusion adds 1/(60 + position) per distinct ID per list. Cosine similarity filters the vector branch only. A fused score measures ranking agreement and cannot establish factual support. Check coverage on unsupported questions before expanding the pilot.
 
 ### Verification
 
+GitHub Actions runs locked Python tests, Node tests and the Next.js production build on pushes and pull requests. Tests requiring the private handbook skip on a clean checkout. No deployment runs from this workflow.
+
+For local diagnostics, Uvicorn logs cache outcomes (`hit`, `miss`, `joined`, `disabled`) and BM25 and vector branch times in milliseconds. The timing includes query embedding in the vector branch. The new log records omit queries, IDs and student identities. Normal HTTP access logs may still contain query strings. Use synthetic requests for demos.
+
 ```sh
 uv run --group retrieval python -m unittest
 uv run --group retrieval --env-file .env python evaluate_hybrid.py
-node --test web/stream.test.mjs
+uv run --group retrieval --env-file .env python evaluate_hybrid.py --suite extended
+uv run --group retrieval python evaluate_hybrid.py --suite abstention
+node --test web/*.test.mjs
 ```
 
-The diagnostic uses nine expected page sets. Inspect the labels in evaluate_hybrid.py before changing the handbook. It reports first-place hits, hits in the first three positions, truncated mean reciprocal rank and repeated lookup time including PostgreSQL reads. It does not evaluate answer correctness or throughput.
+The default diagnostic uses nine expected page sets. The extended suite uses 40. The abstention suite requires only the prepared handbook and exits with a failure if any negative example receives an answer. Inspect the labels in evaluate_hybrid.py before changing the handbook. It reports first-place hits, hits in the first three positions, truncated mean reciprocal rank and repeated lookup time including PostgreSQL reads. It does not evaluate answer correctness or throughput.
+
+Both answer endpoints use the same decision logic. In hybrid mode, send `"ai": true` for model selection and also `"external": true` to consent when Claude is configured. Otherwise the hybrid endpoints use handbook lookup alone. If Claude fails validation or a sensitive question bypasses generation, the server uses an independently matched handbook answer or reports insufficient evidence. The base profile retains local extractive QA for unmatched questions.
 
 The web client requests a POST event stream via /api/ask, and JSON callers can still use /ask. The local hybrid path emits progress, model-selected excerpts with source links and a final result. Reviewed rules and validated Claude answers are delivered as complete results. For the local model, only a complete validated ID triggers display of a cited passage. An interrupted stream results in a retry prompt.
 

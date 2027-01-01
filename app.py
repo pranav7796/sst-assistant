@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 import assistant_ai
 import deadlines
 from database import connect
-from answers import select_lines
+from answers import insufficient, select_lines
 from identity import HOSTED, require_student, router
 
 
@@ -66,60 +66,65 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=500, pattern=r"\S")
 
 
-@app.post("/ask", dependencies=[Depends(require_student)])
-def ask(request: Question):
+def answer_events(request):
+    """Keep JSON and SSE on the same evidence and provider policy."""
     question = request.question.strip()
+    if handbook.PERSONAL_RECORD.search(question):
+        yield "done", dict(insufficient(), answer="I can explain SST policies, but I can’t access personal records or request status.")
+        return
     cited = handbook.answer(question)
-    if cited and hybrid.enabled() and not HOSTED and cited["answer"].startswith("Handbook excerpt"):
-        cited = None
-    if cited:
-        if request.ai and (not os.getenv("ANTHROPIC_API_KEY") or request.external):
-            return assistant_ai.explain(question,cited)
-        return cited
-    rows = [] if HOSTED else search(question, 3)
+    external = bool(os.getenv("ANTHROPIC_API_KEY"))
+    use_ai = request.ai and (not external or request.external)
+    use_hybrid = hybrid.enabled() and not HOSTED
+    if cited and (not use_hybrid or not cited["answer"].startswith("Handbook excerpt")):
+        yield "done", assistant_ai.explain(question, cited) if use_ai else cited
+        return
+    if HOSTED or (use_hybrid and not use_ai):
+        yield "done", cited or insufficient()
+        return
+
+    rows = search(question, 3)
+    if not rows:
+        yield "done", insufficient()
+        return
+    if use_hybrid and external:
+        # A high ranking alone never qualifies a passage as an answer.
+        yield "done", assistant_ai.explain_candidates(question, rows, cited or insufficient())
+        return
     try:
-        excerpts = select_lines(question, rows) if rows else []
+        if use_hybrid:
+            yield "progress", "Selecting relevant excerpts…"
+            excerpts = []
+            for source in streaming.evidence(question, rows):
+                excerpts.append(source)
+                yield "excerpt", source
+        else:
+            excerpts = select_lines(question, rows)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(503, "Local model unavailable or returned an invalid response.") from exc
-    if not excerpts:
-        return {"status": "insufficient_evidence", "sources": [],
-                "answer": "I couldn't find an answer in the indexed SST documents."}
-    return {"status": "answered", "answer": "\n".join(item["text"] for item in excerpts),
-            "sources": excerpts}
+    if excerpts:
+        yield "done", {"status": "answered", "answer": "\n".join(s["text"] for s in excerpts),
+                       "sources": excerpts}
+    else:
+        yield "done", insufficient()
+
+
+@app.post("/ask", dependencies=[Depends(require_student)])
+def ask(request: Question):
+    for kind, data in answer_events(request):
+        if kind == "done":
+            return data
+    raise HTTPException(503, "Incomplete answer")
+
 
 def stream_answer(request):
-    question = request.question.strip()
     yield streaming.event("progress", "Finding policy evidence…")
     try:
-        reviewed = handbook.answer(question)
-        if (not hybrid.enabled() or HOSTED or
-                (reviewed and not reviewed["answer"].startswith("Handbook excerpt"))):
-            yield streaming.event("done",ask(request))
-            return
-        rows = search(question, 3)
-        if not request.ai or (os.getenv("ANTHROPIC_API_KEY") and not request.external):
-            if reviewed:
-                yield streaming.event("done",reviewed)
-                return
-            rows = []
-        sources = []
-        if rows and not os.getenv("ANTHROPIC_API_KEY"):
-            yield streaming.event("progress","Selecting relevant excerpts…")
-            for source in streaming.evidence(question,rows):
-                sources.append(source)
-                yield streaming.event("excerpt",source)
-        elif rows and request.external:
-            cited = dict(status="answered",answer="Handbook excerpt · "+rows[0]["passage"],sources=rows)
-            yield streaming.event("done",assistant_ai.explain(question,cited))
-            return
-        if sources:
-            result = dict(status="answered",answer="\n".join(s["text"] for s in sources),sources=sources)
-        else:
-            result = dict(status="insufficient_evidence",answer="I couldn’t verify that in the handbook.",sources=[])
-        yield streaming.event("done",result)
+        for kind, data in answer_events(request):
+            yield streaming.event(kind, data)
     except Exception:
         logging.getLogger(__name__).exception("Streaming retrieval failed")
-        yield streaming.event("error","Unable to complete the answer.")
+        yield streaming.event("error", "Unable to complete the answer.")
 
 
 @app.post("/ask/stream", dependencies=[Depends(require_student)])

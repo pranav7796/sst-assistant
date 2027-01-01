@@ -26,3 +26,9 @@ class HandbookTests(unittest.TestCase):
             self.assertEqual(handbook.answer(query)["sources"][0]["citation"],f"/policy/{page}")
         self.assertIsNone(handbook.answer("What is the cafeteria menu?"))
         self.assertIsNone(handbook.answer("What is the CGR scholarship application deadline?"))
+
+    def test_abstention_suite(self):
+        from evaluate_hybrid import UNANSWERABLE
+        for question in UNANSWERABLE:
+            with self.subTest(question=question):
+                self.assertIsNone(handbook.answer(question))
