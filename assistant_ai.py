@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from urllib.request import Request, urlopen
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 import deadlines
 import handbook
@@ -16,7 +16,13 @@ from identity import HOSTED, require_student
 router = APIRouter(dependencies=[Depends(require_student)])
 
 
+def external_provider():
+    return bool(os.getenv("OPENROUTER_API_KEY") or os.getenv("ANTHROPIC_API_KEY"))
+
+
 def provider():
+    if os.getenv("OPENROUTER_API_KEY"):
+        return "OpenRouter · free models"
     if os.getenv("ANTHROPIC_API_KEY"):
         return "Claude Haiku 4.5 · Anthropic"
     return None if HOSTED else "Local Ollama"
@@ -24,15 +30,21 @@ def provider():
 
 @router.get("/ai")
 def settings():
-    return {"provider": provider(), "external": bool(os.getenv("ANTHROPIC_API_KEY"))}
+    return {"provider": provider(), "external": external_provider()}
 
 
 def generate(instruction, data):
+    router_key = os.getenv("OPENROUTER_API_KEY")
     key = os.getenv("ANTHROPIC_API_KEY")
     messages = [{"role":"system","content":instruction},
                 {"role":"user","content":json.dumps(data, ensure_ascii=False)}]
     headers = {"Content-Type":"application/json"}
-    if key:
+    if router_key:
+        url = "https://openrouter.ai/api/v1/chat/completions"
+        headers["Authorization"] = f"Bearer {router_key}"
+        body = dict(model="openrouter/free", messages=messages, max_tokens=1200,
+                    response_format={"type": "json_object"})
+    elif key:
         url = "https://api.anthropic.com/v1/messages"
         headers.update({"x-api-key":key,"anthropic-version":"2023-06-01"})
         body = dict(model="claude-haiku-4-5-20251001",system=instruction,
@@ -46,7 +58,12 @@ def generate(instruction, data):
     req = Request(url, data=json.dumps(body).encode(), headers=headers)
     with urlopen(req,timeout=105) as response:
         output = json.load(response)
-    text = output["content"][0]["text"] if key else output["message"]["content"]
+    if router_key:
+        text = output["choices"][0]["message"]["content"]
+    else:
+        text = output["content"][0]["text"] if key else output["message"]["content"]
+    if not isinstance(text, str):
+        raise ValueError("Missing model response")
     return json.loads(text.strip().removeprefix("```json").removesuffix("```").strip())
 
 
@@ -98,6 +115,7 @@ class Conversation(BaseModel):
     previous: list[str] = Field(default_factory=list,max_length=19)
     messages: list[str] = Field(min_length=1,max_length=20)
     external: bool = False
+    availability: list[StrictInt] | None = Field(default=None, min_length=7, max_length=7)
     completed: list[int] = Field(default_factory=list,max_length=200)
 
 
@@ -141,9 +159,19 @@ def schedule(events, minutes, focus, now):
 def plan(chat: Conversation):
     if any(not m.strip() or len(m)>3000 for m in chat.messages) or sum(map(len,chat.messages))>12000 or sum(map(len,chat.previous))>20000:
         raise HTTPException(422,"Use shorter messages or start a fresh plan.")
-    if os.getenv("ANTHROPIC_API_KEY") and not chat.external:
+    if chat.availability is None and external_provider() and not chat.external:
         raise HTTPException(409,"Confirm the provider before sharing your details.")
-    events = [e for e in deadlines.upcoming() if e["id"] not in chat.completed]
+    connected = not HOSTED or bool(os.getenv("DATABASE_URL"))
+    events = [e for e in deadlines.upcoming() if e["id"] not in chat.completed] if connected else []
+    if chat.availability is not None:
+        if any(not 0 <= m <= 1440 for m in chat.availability) or len(chat.messages[-1]) > 250:
+            raise HTTPException(422, "Check your focus and available minutes.")
+        days, warnings = schedule(events, chat.availability, chat.messages[-1].strip(),
+                                  datetime.now(deadlines.IST))
+        if not connected:
+            warnings.append("Batch calendar disconnected. This plan only includes your study focus.")
+        return {"reply": "Your plan uses the minutes you entered, starting today in India.",
+                "days": days, "warnings": warnings, "events": events}
     now = datetime.now(deadlines.IST)
     try:
         advice = Advice.model_validate(generate(
@@ -182,4 +210,6 @@ def plan(chat: Conversation):
         if 0 < duration <= 1440:
             advice.minutes = [int(duration)] * 7
     days, warnings = schedule(events,advice.minutes,advice.focus,now) if advice.minutes else ([],[])
+    if not connected and days:
+        warnings.append("Batch calendar disconnected. Check deadlines separately.")
     return {"reply":advice.reply,"days":days,"warnings":warnings,"events":events}

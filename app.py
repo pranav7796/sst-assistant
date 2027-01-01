@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 import handbook
 import hybrid
+import packed_search
 import streaming
 from fastapi.responses import StreamingResponse
 import assistant_ai
@@ -40,9 +41,7 @@ def search(q: str = Query(min_length=1, max_length=500, pattern=r"\S"),
         except (RuntimeError, ImportError) as exc:
             raise HTTPException(503,"Hybrid index unavailable") from exc
     if HOSTED:
-        return [dict(heading=handbook.pages()[n]["heading"], citation=f"/policy/{n}",
-                     passage=text, links=handbook.pages()[n]["links"])
-                for n,text in handbook.lookup(q,limit)]
+        return packed_search.search(q, limit)
     vector = model().encode(q.strip()).tolist()
     with connect() as db:
         rows = db.execute("""
@@ -73,11 +72,18 @@ def answer_events(request):
         yield "done", dict(insufficient(), answer="I can explain SST policies, but I can’t access personal records or request status.")
         return
     cited = handbook.answer(question)
-    external = bool(os.getenv("ANTHROPIC_API_KEY"))
+    external = assistant_ai.external_provider()
     use_ai = request.ai and (not external or request.external)
     use_hybrid = hybrid.enabled() and not HOSTED
+    if HOSTED and (not cited or cited["answer"].startswith("Handbook excerpt")):
+        rows = packed_search.search(question, 3, evidence_only=True)
+        if rows:
+            source = dict(rows[0], text=rows[0]["passage"])
+            cited = dict(status="answered", answer="Handbook excerpt · " + source["text"], sources=[source])
+            if not (use_ai and external):
+                yield "excerpt", source
     if cited and (not use_hybrid or not cited["answer"].startswith("Handbook excerpt")):
-        yield "done", assistant_ai.explain(question, cited) if use_ai else cited
+        yield "done", assistant_ai.explain(question, cited) if use_ai and (not HOSTED or external) else cited
         return
     if HOSTED or (use_hybrid and not use_ai):
         yield "done", cited or insufficient()

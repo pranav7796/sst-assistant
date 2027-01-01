@@ -14,7 +14,7 @@ Run the [failure and concurrency demo](INTERVIEW.md#five-minute-demo) with local
 | --- | --- | --- |
 | Base | Reviewed summaries, handbook keyword lookup, original tab in pgvector | Local API, PostgreSQL and Ollama |
 | Hybrid | Reviewed rules for known cases, then parallel BM25 and MiniLM retrieval with reciprocal rank fusion (RRF) | Local API and the retrieval Compose profile |
-| Hosted pilot | Packaged handbook summaries and excerpts | Next.js and Python functions on Vercel. The calendar needs managed PostgreSQL. Cloud AI needs a server key and consent. |
+| Hosted pilot | Reviewed summaries, packaged BM25 and MiniLM vectors with RRF | Next.js and Python functions on Vercel. The calendar needs managed PostgreSQL. Cloud AI needs a server key and consent. |
 
 ### Write path
 
@@ -256,10 +256,16 @@ The planner uses manual input and React state only. It weights official subject 
 
 ## Vercel pilot
 
+The staging script runs the existing MiniLM encoder locally and packages quantized passage and vocabulary vectors with the reviewed handbook. [Hosted search](packed_search.py) combines BM25 with a dense ranking built from the IDF-weighted sum of known term vectors. RRF merges the two lists. A bounded cache reuses rankings within each warm process. New deployments replace the index and cache together.
+
+The hosted approximation loses word order and cannot embed unseen words. In the staged package, 28/40 labelled questions retrieved an expected page first and 39/40 in the top three. Chat applies additional coverage checks before returning an excerpt. The staged chat abstained on all ten development negatives without a provider. These results measure the packaged path separately from Elasticsearch and Qdrant.
+
+Set `OPENROUTER_API_KEY` as a sensitive production variable and redeploy. The server selects `openrouter/free` with JSON responses and never retries via a paid provider. The key takes precedence over Anthropic. Model availability varies. Reviewed rules, handbook excerpts and manual seven-day planning work without external generation. Choose **Plan without AI** to schedule a focus and daily minutes without sending the conversation to a model.
+
 The Next.js app lives under `web/` and the FastAPI modules live at the root. The build script assembles both in `.pilot`. A GitHub checkout intentionally excludes the policy corpus. Prepare the authorized index first. The student roster is configured separately. Deploy from the staged directory so the raw handbook, private roster, local database settings and model cache stay on your machine.
 
 ```sh
-python stage_vercel.py
+uv run --locked python stage_vercel.py
 cd .pilot
 npx vercel login
 npx vercel deploy --prod
@@ -268,7 +274,7 @@ npx vercel deploy --prod
 Use the production HTTPS URL as an authorized JavaScript origin in the Google OAuth client. Configure sensitive variables for the production environment using the provider dashboard, then redeploy. Verify anonymous access returns a redirect to `/signin` and a protected API returns HTTP 401. Verify a real enrolled student can sign in, read a cited page and sign out. Check an unlisted account separately.
 
 
-Run `python stage_vercel.py` after preparing the handbook and before each deployment. Deploy only the generated `.pilot` directory. It combines Next.js with a Python function and excludes the local roster, raw document, PostgreSQL credentials, and model weights. Do not add secrets or private records to this folder.
+Run `uv run --locked python stage_vercel.py` after preparing the handbook and before each deployment. Deploy only the generated `.pilot` directory. It combines Next.js with a Python function and excludes the local roster, raw document, PostgreSQL credentials, and model weights. Do not add secrets or private records to this folder.
 
 Use a Vercel account you control. Configure SST_ENROLLMENT as a sensitive production environment variable with the approved roster JSON. An absent roster denies access. Redeploy after changes. The hosted pilot uses a Secure HttpOnly cookie containing the Google credential and revalidates it against Google and the roster on each protected request. Logout clears the browser cookie. Copied credentials remain valid until expiry or roster removal. Only use the production domain, with Vercel system environment variables enabled. Register the production HTTPS origin on the Google OAuth web client. Check a real allowed login, blocked login, chat, page citations and logout before sharing.
 
@@ -280,7 +286,7 @@ Apply `calendar.sql` once to the same PostgreSQL database as the backend. Locall
 
 To use Claude Haiku 4.5, set ANTHROPIC_API_KEY in the private root .env, then run `systemctl --user restart sst-assistant-api` and reload the page. Never use a NEXT_PUBLIC variable for this key. Without a key, the local app uses Ollama. For hosted use set the key, SST_EDITOR_EMAIL, and DATABASE_URL as server secrets and initialize the managed PostgreSQL database. The hosted calendar requires durable database storage.
 
-The student chooses whether to send details to Anthropic. With consent, the coach sends the conversation text and upcoming calendar entries on each turn. Policy explanations send the question and relevant page text. The app keeps the conversation in the tab and stores no transcript in PostgreSQL. Clearing the tab does not delete data already sent to a provider. Do not share passwords, IDs or confidential records.
+The student chooses whether to send details to the displayed provider and its inference providers. With consent, the coach sends the conversation text and upcoming calendar entries on each turn. Policy explanations send the question and relevant page text. The app keeps the conversation in the tab and stores no transcript in PostgreSQL. Clearing the tab does not delete data already sent to a provider. Do not share passwords, IDs or confidential records.
 
 The model extracts seven daily time budgets. The server orders events by due time, reserves the due date itself and warns about work that does not fit. It uses the remaining time for the suggested focus topic. Check the model's interpretation of availability. Tell it about rest days or changes, and skip any completed events. The calculator remains independent of the coach.
 
@@ -326,9 +332,9 @@ node --test web/*.test.mjs
 
 The default diagnostic uses nine expected page sets. The extended suite uses 40. The abstention suite requires only the prepared handbook and exits with a failure if any negative example receives an answer. Inspect the labels in evaluate_hybrid.py before changing the handbook. It reports first-place hits, hits in the first three positions, truncated mean reciprocal rank and repeated lookup time including PostgreSQL reads. It does not evaluate answer correctness or throughput.
 
-Both answer endpoints use the same decision logic. In hybrid mode, send `"ai": true` for model selection and also `"external": true` to consent when Claude is configured. Otherwise the hybrid endpoints use handbook lookup alone. If Claude fails validation or a sensitive question bypasses generation, the server uses an independently matched handbook answer or reports insufficient evidence. The base profile retains local extractive QA for unmatched questions.
+Both answer endpoints use the same decision logic. In hybrid mode, send `"ai": true` for model selection and also `"external": true` to consent when a remote provider is configured. Otherwise the hybrid endpoints use handbook lookup alone. If Claude fails validation or a sensitive question bypasses generation, the server uses an independently matched handbook answer or reports insufficient evidence. The base profile retains local extractive QA for unmatched questions.
 
-The web client requests a POST event stream via /api/ask, and JSON callers can still use /ask. The local hybrid path emits progress, model-selected excerpts with source links and a final result. Reviewed rules and validated Claude answers are delivered as complete results. For the local model, only a complete validated ID triggers display of a cited passage. An interrupted stream results in a retry prompt.
+The web client requests a POST event stream via /api/ask, and JSON callers can still use /ask. The local hybrid path emits progress, model-selected excerpts with source links and a final result. Reviewed rules and validated model answers are delivered as complete results. For the local model, only a complete validated ID triggers display of a cited passage. An interrupted stream results in a retry prompt.
 
 To stop the optional services after switching back to the base profile, run
 `docker compose -f compose.yaml -f compose.ingestion.yaml --profile retrieval stop elasticsearch qdrant redis aws-local coordinator`.

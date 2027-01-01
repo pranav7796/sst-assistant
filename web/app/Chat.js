@@ -42,7 +42,7 @@ export default function Chat({ai={provider:null}}) {
   const [approved,setApproved]=useState(false);
   const allowed=!ai.external || approved;
   const consent=ai.external && <label className="consent"><input type="checkbox" checked={approved}
-    onChange={e=>setApproved(e.target.checked)}/> Use Claude Haiku. Send policy questions and sources, or this planner conversation and batch deadlines, to Anthropic.</label>;
+    onChange={e=>setApproved(e.target.checked)}/> Send questions and policy evidence, or the coach conversation and upcoming batch deadlines, to {ai.provider} and its inference providers.</label>;
   const [planning,setPlanning] = useState(false);
   const [generation,setGeneration]=useState(0);
   const [draft,setDraft] = useState("");

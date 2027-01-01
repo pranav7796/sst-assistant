@@ -71,3 +71,32 @@ class CoachTests(unittest.TestCase):
         for value in (True, "60", 1.5):
             with self.assertRaises(ValueError):
                 ai.Advice.model_validate({"reply": "Study", "minutes": [value] * 7})
+
+    def test_manual_week_without_provider_or_database(self):
+        body = {"messages": ["SQL joins"], "availability": [0, 45, 60, 0, 0, 0, 0]}
+        with patch.object(ai, "HOSTED", True), patch.dict(os.environ, DATABASE_URL=""), \
+                patch("assistant_ai.generate") as generate, patch("deadlines.upcoming") as upcoming:
+            result = self.client.post("/plan", json=body).json()
+            self.assertEqual(result["days"][1]["tasks"], [{"title": "SQL joins", "minutes": 45}])
+            self.assertEqual(result["days"][0]["tasks"], [])
+            self.assertTrue(result["warnings"])
+            for value in (-1, True, 1441):
+                invalid = body | {"availability": [value] * 7}
+                self.assertEqual(self.client.post("/plan", json=invalid).status_code, 422)
+            generate.assert_not_called()
+            upcoming.assert_not_called()
+
+    def test_openrouter_free_only(self):
+        with patch.dict(os.environ, OPENROUTER_API_KEY="router-fixture"), patch("assistant_ai.urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = json.dumps(
+                {"choices": [{"message": {"content": '{"reply":"Try a practice question."}'}}]})
+            body = {"messages": ["Study SQL"]}
+            self.assertEqual(self.client.post("/plan", json=body).status_code, 409)
+            send.assert_not_called()
+            with patch("deadlines.upcoming", return_value=[]):
+                result = self.client.post("/plan", json=body | {"external": True})
+            self.assertEqual(result.json()["reply"], "Try a practice question.")
+            request = send.call_args.args[0]
+            self.assertEqual(request.full_url, "https://openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(json.loads(request.data)["model"], "openrouter/free")
+            self.assertNotIn(b"router-fixture", request.data)

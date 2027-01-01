@@ -188,7 +188,7 @@ Read [app.py](app.py), [answers.py](answers.py), [streaming.py](streaming.py), [
 | 108 | How does the proxy affect streaming? | Reading the whole body as JSON would buffer the answer. The Next.js handler forwards the stream and sets no-store and anti-buffering headers. Actual hosted proxy buffering needs a live check. |
 | 109 | How do you handle model prompt injection in a document? | Treat passages as data. Limit model output to validated references and give it no write credentials. Include adversarial passages and mismatched evidence in a test set. |
 | 110 | How do you reduce paid inference costs? | Review repeated policy cases, trim irrelevant evidence, require explicit provider consent, measure tokens per answer and set spending caps before public use. |
-| 111 | Which answer path does the hosted pilot use? | Reviewed rules and handbook excerpts. Claude can explain supported excerpts when configured. Local Ollama, Docker and the hybrid indexes require their own infrastructure. |
+| 111 | Which answer path does the hosted pilot use? | Reviewed rules and packaged BM25 plus precomputed MiniLM vectors. OpenRouter can explain supported excerpts with consent. Query vectors approximate a sentence using known terms. Local Ollama, Docker and the hybrid indexes require their own infrastructure. |
 | 112 | Where would you optimize first? | Profile cold model startup, prompt evaluation and generation separately. Compare fewer candidates, smaller contexts and a warm model while checking citation completeness. |
 
 ## 9. Academic planner and calendar

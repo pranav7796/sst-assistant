@@ -9,6 +9,8 @@ export default function Planner({ai,allowed,consent}) {
   const [turns,setTurns]=useState([]);
   const [completed,setCompleted]=useState([]);
   const [draft,setDraft]=useState("");
+  const [minutes,setMinutes]=useState(Array(7).fill("60"));
+  const [manual,setManual]=useState(!ai.provider);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const current=useRef(null);
@@ -20,30 +22,48 @@ export default function Planner({ai,allowed,consent}) {
 
   async function send(e){
     e.preventDefault();
-    if(!draft.trim() || busy || !allowed)return;
+    if(!draft.trim() || busy || (!manual && !allowed))return;
     setBusy(true);
     setError("");
     const controller=new AbortController();
     current.current=controller;
     try{
       const response=await fetch("/api/plan",{method:"POST",headers:{"Content-Type":"application/json"},
-        signal:controller.signal,body:JSON.stringify({messages:[...turns.map(t=>t.message),draft.trim()],
-          previous:turns.map(t=>t.reply),completed,external:!!ai.external})});
+        signal:controller.signal,body:JSON.stringify({messages:manual?[draft.trim()]:[...turns.map(t=>t.message),draft.trim()],
+          availability:manual?minutes.map(Number):undefined,
+          previous:manual?[]:turns.map(t=>t.reply),completed,external:!manual && !!ai.external})});
       if([401,403].includes(response.status))return location.replace("/signin");
       const data=await response.json();
-      if(!response.ok)throw Error(response.status===422?"This chat is full. Start a new plan.":data.detail);
-      setTurns([...turns,{...data,message:draft.trim()}]);
-      setDraft("");
+      if(!response.ok)throw Error(response.status===422&&!manual?"This chat is full. Start a new plan.":data.detail);
+      setTurns([...(manual?[]:turns),{...data,message:draft.trim()}]);
+      if(!manual)setDraft("");
     }catch(err){if(!controller.signal.aborted)setError(err.message || "Try sending again.")}
     finally{setBusy(false)}
   }
   return <main className="reader coach">
     <nav>
+      {ai.provider && <button disabled={busy} onClick={()=>{setManual(!manual);setDraft("");setTurns([]);setError("");setCompleted([])}}>{manual?"Study coach":"Plan without AI"}</button>}
       <button onClick={()=>setView("calendar")}>Batch calendar</button>
       <button onClick={()=>setView("calculator")}>CGR calculator</button>
       {turns.length>0 && <button disabled={busy} onClick={()=>{setTurns([]);setCompleted([]);setError("");setDraft("")}}>Clear chat</button>}
     </nav>
-    {!turns.length && <>
+    {manual && <>
+      <h1>Plan your week</h1>
+      <p>Enter your focus and available minutes for each day. Use zero for rest days. Upcoming batch deadlines take priority when the calendar is connected.</p>
+      <form onSubmit={send}>
+        <label>Study focus<input required maxLength={250} value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Practice SQL joins"/></label>
+        <fieldset><legend>Minutes available · India time</legend>
+          {minutes.map((value,i)=><label key={i}>
+            {new Date(Date.now()+86400000*i).toLocaleDateString("en-IN",{timeZone:"Asia/Kolkata",weekday:"short",day:"numeric",month:"short"})}
+            <input type="number" required min="0" max="1440" value={value}
+              onChange={e=>setMinutes(minutes.map((m,j)=>i===j?e.target.value:m))}/>
+          </label>)}
+        </fieldset>
+        {error && <p role="alert">{error}</p>}
+        <button disabled={busy||!draft.trim()}>Build weekly plan</button>
+      </form>
+    </>}
+    {!manual && !turns.length && <>
       <h1>What’s on your mind?</h1>
       <p>You can start with what feels difficult. We’ll find one next step together. For a weekly plan, share your subjects, goals and time available each day.</p>
       <aside>{["I’m overwhelmed and I don’t know where to start.","I have an hour each evening. Help me prepare for my exams."].map(q=>
@@ -51,7 +71,7 @@ export default function Planner({ai,allowed,consent}) {
     </>}
     {turns.map((t,i)=><article key={i} id={i===turns.length-1?"latest":undefined}>
       <div className="question">{t.message}</div>
-      <strong>Study coach</strong>
+      <strong>{manual?"Study planner":"Study coach"}</strong>
       <p>{t.reply}</p>
       {t.days.length>0 && <>
         <h2>Your next seven days</h2>
@@ -69,7 +89,7 @@ export default function Planner({ai,allowed,consent}) {
             onChange={e=>setCompleted(e.target.checked?[...completed,event.id]:completed.filter(id=>id!==event.id))}/>
           Skip in next plan · {event.subject} · {event.title} · {dateLabel(event.due)} IST</label>)}</details>}
     </article>)}
-    <div className="dock">
+    {!manual && <div className="dock">
       {error && <p role="alert">{error}</p>}
       {consent}
       <form onSubmit={send}>
@@ -79,6 +99,6 @@ export default function Planner({ai,allowed,consent}) {
         <div><small>{ai.provider || "AI not configured"}</small><button disabled={busy||!allowed||!draft.trim()||!ai.provider}>{busy?"Thinking…":"Send"}</button></div>
       </form>
       <small>Use academic details only. Omit names, IDs and confidential records. Reload to clear this chat.</small>
-    </div>
+    </div>}
   </main>;
 }
